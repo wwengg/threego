@@ -176,6 +176,10 @@ type Nsq struct {
 	startWriterFlag int32
 	dataPack        SDataPack
 
+	// 环境隔离用的 topic 后缀（如 dev 环境配 "_dev"），空 = 不加后缀，行为与原来完全一致。
+	// 发布(SendToMsgBuffChan)和订阅(AddRouter)都会拼上，双环境共用 nsqd 时消息流互不可见。
+	topicSuffix string
+
 	Apis map[int32]SRouter
 }
 
@@ -196,6 +200,7 @@ func NewNsqByConf(nsq2 sconfig.Nsq, dataPack SDataPack) (*Nsq, error) {
 		concurrency:       nsq2.Concurrency,
 		maxInFlight:       nsq2.MaxInFlight,
 		dataPack:          dataPack,
+		topicSuffix:       nsq2.TopicSuffix,
 	}
 	for i, addr := range nsq2.NsqdAddrList {
 		if p, err := NewProducer(addr); err != nil {
@@ -260,11 +265,11 @@ func (n *Nsq) AddRouter(topic string, msgID int32, router SRouter) {
 	if v, ok := TopicEnum_value[topic]; ok {
 		slog.Ins().Infof("already created Consumer,Topic=%s msgId=%d,repeatedMsgId=%d", topic, msgID, v)
 	} else {
-		if c, err := NewNsqConsumer(topic, n.channel, n.nsqLookupAddr, n.concurrency, n.maxInFlight); err != nil {
+		if c, err := NewNsqConsumer(topic+n.topicSuffix, n.channel, n.nsqLookupAddr, n.concurrency, n.maxInFlight); err != nil {
 			panic(err)
 		} else {
 			n.Consumers = append(n.Consumers, c)
-			slog.Ins().Infof("created Consumer Success,Topic=%s, msgId=%d", topic, msgID)
+			slog.Ins().Infof("created Consumer Success,Topic=%s, msgId=%d", topic+n.topicSuffix, msgID)
 		}
 	}
 }
@@ -277,7 +282,7 @@ func (n *Nsq) SendToMsgBuffChan(topic string, data []byte) error {
 		return fmt.Errorf("topic is nil")
 	}
 
-	nsqData := GetNsqData(topic, data)
+	nsqData := GetNsqData(topic+n.topicSuffix, data)
 
 	if n.NsqDataBuffChan == nil && n.setStartWriterFlag() {
 		n.NsqDataBuffChan = make(chan *NsqData, n.MaxNsqDataChanLen)
