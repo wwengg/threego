@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -15,6 +17,25 @@ import (
 	"github.com/wwengg/threego/core/slog"
 	"go.uber.org/zap"
 )
+
+// nsqSlogWriter 把 go-nsq 库的日志转投 slog。
+// go-nsq 默认用自己的 log.Logger 往 stderr 打 INFO 级连接日志（connect/ping 之类），
+// 不接管的话每个 consumer/producer 启动都会刷屏，且不受 yaml slog.level 控制。
+type nsqSlogWriter struct{}
+
+func (nsqSlogWriter) Write(p []byte) (int, error) {
+	msg := strings.TrimRight(string(p), "\n")
+	if strings.Contains(msg, "[ERROR]") || strings.Contains(msg, "[CRITICAL]") {
+		slog.Ins().Errorf("[nsq] %s", msg)
+	} else {
+		slog.Ins().Warnf("[nsq] %s", msg)
+	}
+	return len(p), nil
+}
+
+// newNsqLogger 返回 go-nsq 认的 Logger（log.Logger 实现了它的 Output 接口），
+// 级别设为 Warning：INFO 的连接日志直接丢弃，警告以上才进上面这个 writer。
+func newNsqLogger() *log.Logger { return log.New(nsqSlogWriter{}, "", 0) }
 
 type TopicEnum int32
 
@@ -67,6 +88,7 @@ func NewNsqConsumer(topic, channel, nsqLookupAddr string, concurrency, maxInFlig
 	if c, err := nsq.NewConsumer(topic, channel, cfg); err != nil {
 		return nil, err
 	} else {
+		c.SetLogger(newNsqLogger(), nsq.LogLevelWarning)
 		nsqConsumer.nsqConsumer = c
 		return nsqConsumer, nil
 	}
@@ -96,6 +118,7 @@ func NewProducer(nsqdAddr string) (*NsqProducer, error) {
 		slog.Ins().Errorf("create nsq producer failed, err:%v", err)
 		return nil, err
 	}
+	p.SetLogger(newNsqLogger(), nsq.LogLevelWarning)
 	return &NsqProducer{producer: p}, nil
 }
 
@@ -256,14 +279,14 @@ func (n *Nsq) addRouter(msgID int32, router SRouter) {
 	// 2. Add the binding relationship between msg and API
 	// (添加msg与api的绑定关系)
 	n.Apis[msgID] = router
-	slog.Ins().Infof("Add Router msgID = %d", msgID)
+	slog.Ins().Debugf("Add Router msgID = %d", msgID)
 }
 
 func (n *Nsq) AddRouter(topic string, msgID int32, router SRouter) {
 	//n.taskHandler.AddRouter(msgID, router)
 	n.addRouter(msgID, router)
 	if v, ok := TopicEnum_value[topic]; ok {
-		slog.Ins().Infof("already created Consumer,Topic=%s msgId=%d,repeatedMsgId=%d", topic, msgID, v)
+		slog.Ins().Debugf("already created Consumer,Topic=%s msgId=%d,repeatedMsgId=%d", topic, msgID, v)
 	} else {
 		if c, err := NewNsqConsumer(topic+n.topicSuffix, n.channel, n.nsqLookupAddr, n.concurrency, n.maxInFlight); err != nil {
 			panic(err)
